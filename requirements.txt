@@ -1,7 +1,6 @@
-
+# TensorFlow 2.15 is the version that runs on this PC (newer builds are blocked by Windows Application Control).
 streamlit==1.40.0
-tensorflow==2.21.0
-opencv-python-headless==4.10.0.84
-pillow==10.4.0
-numpy==1.26.4
-protobuf==4.25.3
+tensorflow==2.15.0
+opencv-python-headless
+pillow
+numpy<2
