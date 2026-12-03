@@ -20,24 +20,64 @@ def identify_image_content(imagenet_model, image_pil):
     return name.replace("_", " ").title(), float(conf)
 
 
+WEIGHTS_NPZ_PATH = "weights.npz"
+
+
+def _build_model_from_weights(weights_path=WEIGHTS_NPZ_PATH):
+    """Rebuild the MobileNetV2 inference graph and load raw numpy weights (works across Keras 2 and 3)."""
+    data = np.load(weights_path)
+    saved = [data[k] for k in sorted(data.files, key=lambda s: int(s.split("_")[1]))]
+    # Keras 3 exports random-augmentation seed states as int arrays of shape (2,); drop them.
+    saved = [w for w in saved if not (w.shape == (2,) and np.issubdtype(w.dtype, np.integer))]
+
+    base = tf.keras.applications.MobileNetV2(
+        weights=None, include_top=False, input_shape=(224, 224, 3)
+    )
+    inputs = tf.keras.Input(shape=(224, 224, 3))
+    x = tf.keras.layers.Rescaling(1.0 / 127.5, offset=-1)(inputs)
+    x = base(x, training=False)
+    x = tf.keras.layers.GlobalAveragePooling2D()(x)
+    x = tf.keras.layers.Dropout(0.3)(x)
+    outputs = tf.keras.layers.Dense(len(CLASS_NAMES), activation="softmax")(x)
+    model = tf.keras.Model(inputs, outputs)
+
+    target = model.get_weights()
+    if len(saved) != len(target) or any(a.shape != b.shape for a, b in zip(saved, target)):
+        raise RuntimeError(
+            f"Weight mismatch loading {weights_path}: got {len(saved)} tensors, expected {len(target)}."
+        )
+    model.set_weights(saved)
+    return model
+
+
 def load_disease_model():
     """
     Returns ("nn", model) if the trained model exists, else ("none", None).
-    There is intentionally NO fake fallback classifier any more: the old
-    colour-statistics fallback returned a random-looking disease with a
-    55-89% "confidence" for every image.
+    Falls back to rebuilding from weights.npz when loading a Keras-2 .keras file on Keras 3.
     """
-    if not os.path.exists(SAVED_MODEL_PATH):
+    has_keras = os.path.exists(SAVED_MODEL_PATH)
+    has_weights = os.path.exists(WEIGHTS_NPZ_PATH)
+    if not has_keras and not has_weights:
         return ("none", None)
-    try:
-        model = tf.keras.models.load_model(SAVED_MODEL_PATH, compile=False)
-    except Exception as e:
-        raise RuntimeError(
-            "Could not load the model. It was probably saved with a newer Keras than the one "
-            f"installed here (TensorFlow {tf.__version__}, Keras {getattr(tf.keras, '__version__', '?')}). "
-            "Run: pip install --upgrade tensorflow keras   (or match the versions printed in the Colab notebook).\n"
-            f"Original error: {str(e)[:300]}"
-        ) from e
+
+    model = None
+    load_err = None
+    if has_keras:
+        try:
+            model = tf.keras.models.load_model(SAVED_MODEL_PATH, compile=False)
+        except Exception as e:
+            load_err = e
+
+    if model is None:
+        if has_weights:
+            model = _build_model_from_weights(WEIGHTS_NPZ_PATH)
+        else:
+            raise RuntimeError(
+                "Could not load the model. It was probably saved with a different Keras version than the one "
+                f"installed here (TensorFlow {tf.__version__}, Keras {getattr(tf.keras, '__version__', '?')}).\n"
+                f"Original error: {str(load_err)[:300]}"
+            ) from load_err
+
     n_out = model.output_shape[-1]
     if n_out != len(CLASS_NAMES):
         raise ValueError(
